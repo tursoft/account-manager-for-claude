@@ -352,6 +352,49 @@ button:focus-visible {
   height: 12px;
 }
 
+/* Countdown to an automatic switch: "Switching to X in 27s" and Cancel, over a draining bar. */
+.proposal-countdown {
+  margin: 6px 0 4px;
+  padding: 5px 8px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--notice-color) 14%, transparent);
+}
+
+.countdown-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.countdown-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.countdown-when {
+  font-variant-numeric: tabular-nums;
+}
+
+.countdown-bar {
+  height: 3px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.countdown-fill {
+  height: 100%;
+  background: var(--notice-color);
+  transition: width 0.25s linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .countdown-fill {
+    transition: none;
+  }
+}
+
 /* ---- toast ("Copied ...") ----------------------------------------------- */
 
 .toast {
@@ -571,6 +614,29 @@ button:focus-visible {
   box-shadow: 0 0 0 1.5px var(--vscode-sideBar-background, #1e1e1e);
 }
 
+/* Excluded from proposals: a small mark on the card's top-right corner. */
+.excluded-mark {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: var(--orange);
+  border: 1px solid color-mix(in srgb, var(--orange) 60%, var(--card-border));
+  background: var(--vscode-sideBar-background, #1e1e1e);
+  cursor: default;
+}
+
+.excluded-mark .ico {
+  width: 11px;
+  height: 11px;
+  stroke-width: 1.6;
+}
+
 .stat.warn b {
   color: var(--warn);
 }
@@ -640,6 +706,51 @@ button:focus-visible {
   border-radius: 4px;
   color: var(--muted);
   border: 1px solid var(--border);
+}
+
+/*
+ * User-defined tags: pills stacked one per line under the avatar, each tinted by a hue
+ * derived from its text. The left column is capped so long tags ellipsize (the tooltip has
+ * the full tag) instead of squeezing the usage bars.
+ */
+.tags {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+}
+
+.tag {
+  --tag-color: hsl(var(--tag-hue, 210) 65% 55%);
+  display: block;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: var(--vscode-foreground);
+  background: color-mix(in srgb, var(--tag-color) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tag-color) 55%, transparent);
+}
+
+button.tag {
+  cursor: pointer;
+}
+
+button.tag:hover {
+  background: color-mix(in srgb, var(--tag-color) 30%, transparent);
+}
+
+.tag.on {
+  background: color-mix(in srgb, var(--tag-color) 45%, transparent);
+  border-color: var(--tag-color);
 }
 
 .ago {
@@ -791,6 +902,12 @@ button:focus-visible {
   align-items: center;
   gap: 7px;
   min-width: 28px;
+  max-width: 72px;
+}
+
+/* Some card has tags: one width for every card's left column, so the usage bars line up. */
+.has-tags .card-lead {
+  width: 72px;
 }
 
 /* Quick actions and the "..." menu, together at the right of the header. */

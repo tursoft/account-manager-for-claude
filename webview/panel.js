@@ -13,6 +13,7 @@ import {
   SORTS,
   sortAccounts,
 } from "../src/listing";
+import { tagHue } from "../src/tags";
 
 (function () {
   const vscode = acquireVsCodeApi();
@@ -51,6 +52,9 @@ import {
     info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.3V11M8 4.9v.2"/>',
     warning: '<path d="M8 2.3 14.2 13H1.8z"/><path d="M8 6.4v3.2M8 11.2v.2"/>',
     signIn: '<path d="M9.5 2.5h3v11h-3M2.5 8h7M7 5.5 9.5 8 7 10.5"/>',
+    exclude: '<circle cx="8" cy="8" r="5.5"/><path d="M4.1 11.9 11.9 4.1"/>',
+    include: '<circle cx="8" cy="8" r="5.5"/><path d="M5.4 8.2 7.2 10 10.6 6.2"/>',
+    tag: '<path d="M2.5 2.5h5.2l5.8 5.8-5.2 5.2-5.8-5.8z"/><circle cx="5.3" cy="5.3" r=".9"/>',
   };
 
   function icon(name) {
@@ -151,8 +155,6 @@ import {
     const msg = event.data;
     if (msg.type === "showAbout") {
       showAbout();
-    } else if (msg.type === "propose") {
-      showProposal(msg.kind, Boolean(msg.automatic));
     } else if (msg.type === "copied") {
       showToast(msg.ok ? `Copied “${msg.name}”` : "Could not copy to the clipboard");
     } else if (msg.type === "busy") {
@@ -162,10 +164,12 @@ import {
       state = msg;
       if (msg.busy) busy = msg.busy;
       syncViewSettings(msg);
+      const opened = syncAutoProposal(msg.autoProposal);
       closeMenu();
       // Re-rendering mid-drag would destroy the dragged card; catch up on dragend.
       if (dragId) pendingRender = true;
       else render();
+      if (opened) proposalEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   });
 
@@ -298,9 +302,19 @@ import {
       "card" +
         (acc.isActive ? " active" : "") +
         (acc.error ? " has-error" : "") +
-        (acc.needsReauthorization ? " expired" : "")
+        (acc.needsReauthorization ? " expired" : "") +
+        (acc.excludedFromProposals ? " excluded" : "")
     );
     root.dataset.id = acc.id;
+    if (acc.excludedFromProposals) {
+      // A small mark on the card's top-right corner; the "..." menu includes the account again.
+      const mark = el("span", "excluded-mark");
+      mark.appendChild(icon("exclude"));
+      mark.title = "Excluded from proposals: Propose and automatic switching skip this account.\nInclude it again from the ⋯ menu.";
+      mark.setAttribute("role", "img");
+      mark.setAttribute("aria-label", "Excluded from proposals");
+      root.appendChild(mark);
+    }
     // Dragging only makes sense in the user's own order.
     root.draggable = filter.sort === "custom";
     if (root.draggable) {
@@ -374,8 +388,40 @@ import {
       agoEl.title = `Usage last updated ${ago} ago (${new Date(acc.fetchedAt).toLocaleTimeString()})\nRefreshed on the polling interval, after a switch, and with the Refresh button.`;
       lead.appendChild(agoEl);
     }
+    if (acc.tags && acc.tags.length) lead.appendChild(tagList(acc));
     root.append(lead, body);
     return root;
+  }
+
+  /**
+   * The account's tags as colored badges under its avatar, one per line. With more than one
+   * account, a badge filters the list to that tag ("#tag" in the search box); clicking it
+   * again clears it.
+   */
+  function tagList(acc) {
+    const row = el("div", "tags");
+    const filterable = (state.accounts || []).length >= MANY;
+    for (const tag of acc.tags) {
+      const query = "#" + tag;
+      const on = filter.text.trim().toLowerCase() === query.toLowerCase();
+      const badge = el(filterable ? "button" : "span", "tag" + (on ? " on" : ""), tag);
+      badge.style.setProperty("--tag-hue", String(tagHue(tag)));
+      if (filterable) {
+        badge.type = "button";
+        badge.title = `Tag: ${tag}
+` + (on ? "Showing only accounts with this tag; click to show all" : "Click to show only accounts with this tag");
+        badge.setAttribute("aria-pressed", String(on));
+        badge.addEventListener("click", () => {
+          const text = on ? "" : query;
+          searchInput.value = text;
+          setFilter({ text });
+        });
+      } else {
+        badge.title = `Tag: ${tag}`;
+      }
+      row.appendChild(badge);
+    }
+    return row;
   }
 
   /** Account providers; each account shows its provider's mark. More can be added here. */
@@ -436,6 +482,12 @@ import {
       }
       if (accounts.length > 1) items.push(null);
     }
+    // E.g. an account used on another computer: keep this window from spending its limits.
+    items.push(
+      acc.excludedFromProposals
+        ? { icon: "include", label: "Include in proposals", run: () => setExcluded(acc, false) }
+        : { icon: "exclude", label: "Exclude from proposals", run: () => setExcluded(acc, true) }
+    );
     items.push({
       icon: "key",
       label: "Reauthorize…",
@@ -443,8 +495,15 @@ import {
       accent: acc.needsReauthorization,
     });
     items.push({ icon: "edit", label: "Rename…", run: act("rename") });
+    items.push({ icon: "tag", label: acc.tags && acc.tags.length ? "Edit tags…" : "Add tags…", run: act("editTags") });
     items.push({ icon: "trash", label: "Remove profile…", run: act("remove"), danger: true });
     return items;
+  }
+
+  /** Leaves the account out of proposals and automatic switches, or includes it again. */
+  function setExcluded(acc, excluded) {
+    vscode.postMessage({ type: "excludeFromProposals", id: acc.id, excluded });
+    showToast(excluded ? `“${acc.label}” is excluded from proposals` : `“${acc.label}” is included in proposals`);
   }
 
   /** Opens a dropdown under `anchor`; `items` are {icon, label, run, danger?, accent?} or null separators. */
@@ -826,6 +885,8 @@ import {
     const order = new Map(accounts.map((a, i) => [a.id, i]));
     const visible = sortAccounts(accounts.filter((a) => matchesListing(a, filter)), order, filter.sort);
     noMatchEl.classList.toggle("hidden", visible.length > 0);
+    // Tags widen the left column; widen it on every card then, so the usage bars still line up.
+    listEl.classList.toggle("has-tags", visible.some((a) => a.tags && a.tags.length));
     for (const acc of visible) {
       listEl.appendChild(card(acc, state.warnThreshold || 80));
     }
@@ -955,9 +1016,16 @@ import {
   const proposeBar = document.getElementById("proposeBar");
   const proposalEl = document.getElementById("proposal");
   let shownProposal = null; // { kind, automatic }
+  // The extension opens a proposal on its own when a limit of the active account runs low
+  // (state.autoProposal, see src/autoSwitch.ts); each one opens once, by its id.
+  let seenAutoProposal = null;
+  let countdownTimer = null;
 
   for (const b of proposeBar.querySelectorAll("[data-propose]")) {
-    b.addEventListener("click", () => showProposal(b.dataset.propose, false));
+    b.addEventListener("click", () => {
+      closeAutoProposal();
+      showProposal(b.dataset.propose, false);
+    });
   }
 
   /** Shows the best account for `kind` with a one-sentence reason and a Switch button. */
@@ -968,8 +1036,62 @@ import {
   }
 
   function hideProposal() {
+    closeAutoProposal();
     shownProposal = null;
     renderProposal();
+  }
+
+  /** Follows the extension's own proposal: opens a new one, and drops it once the extension closed it. True when one opened. */
+  function syncAutoProposal(auto) {
+    if (auto && auto.id !== seenAutoProposal) {
+      seenAutoProposal = auto.id;
+      shownProposal = { kind: auto.kind, automatic: true };
+      return true;
+    }
+    if (!auto && shownProposal && shownProposal.automatic) shownProposal = null;
+    return false;
+  }
+
+  /** The user is done with the extension's own proposal on screen: close it there too, which stops its countdown. */
+  function closeAutoProposal() {
+    if (shownProposal && shownProposal.automatic) vscode.postMessage({ type: "autoProposal", action: "close" });
+  }
+
+  /** "Switching to X in 27s" over a draining bar, with Cancel; ticks until the extension switches. */
+  function countdownBox(countdown) {
+    const target = (state.accounts || []).find((a) => a.id === countdown.targetId);
+    const box = el("div", "proposal-countdown");
+    box.dataset.deadline = String(countdown.deadline);
+    box.dataset.seconds = String(countdown.seconds);
+    const row = el("div", "countdown-row");
+    const text = el("span", "countdown-text");
+    // The seconds are left out of the live region; it would announce every tick.
+    const when = el("span", "countdown-when");
+    when.setAttribute("aria-hidden", "true");
+    text.append("Switching to ", el("b", "", target ? target.label : "the next account"), when);
+    const cancel = el("button", "link-btn", "Cancel");
+    cancel.title = "Stay on the current account; the proposal stays open";
+    cancel.addEventListener("click", () => vscode.postMessage({ type: "autoProposal", action: "stopCountdown" }));
+    row.append(text, cancel);
+    const bar = el("div", "countdown-bar");
+    bar.setAttribute("aria-hidden", "true");
+    bar.appendChild(el("div", "countdown-fill"));
+    box.append(row, bar);
+    return box;
+  }
+
+  /** Updates the countdown on screen; stops ticking once there is none. */
+  function tickCountdown() {
+    const box = proposalEl.querySelector(".proposal-countdown");
+    if (!box) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+      return;
+    }
+    const left = Math.max(0, Number(box.dataset.deadline) - Date.now());
+    const total = Number(box.dataset.seconds) * 1000;
+    box.querySelector(".countdown-when").textContent = left > 0 ? ` in ${Math.ceil(left / 1000)}s` : "…";
+    box.querySelector(".countdown-fill").style.width = (total > 0 ? Math.min(100, (left / total) * 100) : 0) + "%";
   }
 
   function renderProposal() {
@@ -992,20 +1114,34 @@ import {
     }
     const { kind, automatic } = shownProposal;
     const name = limitName(kind);
-    const result = propose(accounts, kind);
+    const active = accounts.find((a) => a.isActive);
+    const activeWindow = active && (active.windows || []).find((w) => w.kind === kind);
+    const usedUp = !activeWindow || activeWindow.percent >= 100;
+    // The extension's own proposal is about leaving the active account: only the others are candidates.
+    const others = accounts.filter((a) => !a.isActive);
+    const result = propose(automatic ? others : accounts, kind);
+    const auto = automatic && state.autoProposal && state.autoProposal.kind === kind ? state.autoProposal : null;
+    const countdown = auto && auto.countdown;
     proposalEl.classList.remove("hidden");
     proposalEl.className = "proposal " + (result ? "notice info" : "notice warn");
 
     const body = el("div", "proposal-body");
     const head = el("div", "proposal-head");
-    head.appendChild(
-      el("span", "proposal-kicker", automatic ? `Your ${name} limit is used up — next accounts` : `Proposed accounts for ${name}`)
-    );
+    const kicker = !automatic
+      ? `Proposed accounts for ${name}`
+      : usedUp
+        ? `Your ${name} limit is used up — next accounts`
+        : `Your ${name} limit is at ${activeWindow.percent}% — next accounts`;
+    head.appendChild(el("span", "proposal-kicker", kicker));
     head.appendChild(iconButton("close", "Dismiss", hideProposal, "proposal-close"));
     body.appendChild(head);
+    if (countdown) body.appendChild(countdownBox(countdown));
 
     if (!result) {
-      body.appendChild(el("div", "proposal-reason", noProposalReason(accounts, kind)));
+      // Before the active account runs out, what matters is whether another account can take over.
+      body.appendChild(
+        el("div", "proposal-reason", automatic && !usedUp ? noProposalReason(others, kind, Date.now(), true) : noProposalReason(accounts, kind))
+      );
     } else {
       const list = el("ol", "proposal-list");
       result.candidates.forEach((cand, i) => {
@@ -1015,11 +1151,15 @@ import {
         who.append(el("span", "proposal-rank", String(i + 1)), avatar(cand.account), el("span", "", cand.account.label));
         row.appendChild(who);
         if (!cand.account.isActive) {
-          const sw = el("button", "tb-btn proposal-switch" + (i === 0 ? " primary" : ""));
-          sw.append(icon("swap"), el("span", "", "Switch"));
-          sw.title = `Switch Claude Code to ${cand.account.label}`;
+          // The countdown's target switches at once: the countdown was the confirmation. It need not
+          // be the first: an automatic switch only goes to an account below the threshold.
+          const target = countdown && cand.account.id === countdown.targetId;
+          const sw = el("button", "tb-btn proposal-switch" + ((countdown ? target : i === 0) ? " primary" : ""));
+          sw.append(icon("swap"), el("span", "", target ? "Switch now" : "Switch"));
+          sw.title = target ? `Switch Claude Code to ${cand.account.label} without waiting` : `Switch Claude Code to ${cand.account.label}`;
           sw.addEventListener("click", () => {
-            post("switch", cand.account.id);
+            if (target) vscode.postMessage({ type: "autoProposal", action: "switchNow" });
+            else post("switch", cand.account.id);
             hideProposal();
           });
           row.appendChild(sw);
@@ -1040,6 +1180,10 @@ import {
       body.appendChild(list);
     }
     proposalEl.append(icon(result ? "info" : "warning"), body);
+    if (countdown) {
+      tickCountdown();
+      countdownTimer = countdownTimer || setInterval(tickCountdown, 250);
+    }
   }
 
   /** Top progress bar while anything loads; shimmer and a spinning refresh icon on updating cards. */

@@ -21,7 +21,8 @@ much of every account's limits is left, and let the extension tell you which acc
 - **Every account's limits, live.** The 5-hour, weekly, and model-specific (e.g. Fable) limits of
   all your accounts, each with the time until it resets. Same data as Claude Code's `/usage`.
 - **It picks your next account.** Proposals rank your other accounts by the capacity you would
-  lose soonest, and pop up on their own when the active account runs out.
+  lose soonest, and pop up on their own when the active account runs low. After a short countdown
+  you can cancel, the best one takes over.
 - **No more daily logins.** Tokens are refreshed exactly the way Claude Code refreshes them, under
   its own lock, so neither side is ever left holding a spent token.
 - **See what you actually use.** Usage analytics show how much of each limit's capacity you used
@@ -82,6 +83,24 @@ much of every account's limits is left, and let the extension tell you which acc
 - When the active account's limit runs out, the next accounts are proposed automatically:
 
   ![When the active account's limit runs out, the next accounts are proposed](docs/propose-auto.gif)
+
+- **Automatic switch.** Once the active account's 5-hour limit is 95% used, the next accounts are
+  proposed with a 30-second countdown, and then Claude Code switches to the best one that is still
+  below 95% and not in use in another window. **Switch now** skips the wait, **Cancel** stops the
+  countdown and keeps the proposal open, and dismissing the proposal keeps the current account.
+  Change the threshold and the countdown, or turn the automatic switch off, with the
+  `autoSwitch.*` settings.
+- **Exclude from proposals.** An account you use on another computer, for another job, can keep
+  its limits: choose **Exclude from proposals** in its **⋯** menu, and proposals, automatic
+  switches, and "limit available again" notifications skip it. A small mark on the card's top-right corner shows it is excluded; **Include in
+  proposals** in the same menu brings it back. You can still switch to it by hand. The choice is
+  kept on this computer only.
+- **Tags.** Label accounts with your own tags (for example `work`, `client-a`, `laptop`): choose
+  **Add tags…** / **Edit tags…** in an account's **⋯** menu and type them comma-separated; delete
+  a tag from the line to remove it. Tags show as colored badges under the account's icon, one per
+  line. Click a badge to show only the accounts with that tag (it puts `#tag` in the filter box;
+  click it again to show all), and plain filter text matches tags too. Tags are kept on this
+  computer and included in backups.
 
 ### Logins that stay valid
 
@@ -145,6 +164,7 @@ account can be used, across a week or hour by hour for a single day.
 | `Claude: Show accounts panel` | Open the accounts panel |
 | `Claude: Show usage analytics` | Open the analytics page |
 | `Claude: Show account availability calendar` | Open the availability calendar |
+| `Claude: Show Account Manager settings` | Open the settings page |
 | `Claude: Open independent account window` | Open this project in a new window for one account |
 | `Claude: Log in from terminal (replaces the current account)` | Run `claude auth login` (or browser login without the CLI) |
 | `Claude: Authorize in browser (without CLI)` | Log in through the browser |
@@ -152,12 +172,18 @@ account can be used, across a week or hour by hour for a single day.
 | `Claude: Complete profile reauthorization` | Finish a reauthorization |
 | `Claude: Undo last switch` | Restore the previous account |
 | `Claude: Rename account profile` / `Remove account profile` | Manage saved accounts |
+| `Claude: Edit account profile tags` | Add or remove an account's tags |
 | `Claude: Back up account list (password-protected ZIP)` | Save all accounts to an encrypted ZIP |
 | `Claude: Restore account list from backup` | Merge a backup into the list |
 | `Claude: Delete collected usage history` | Remove all usage readings |
 | `Claude: About Account Manager for Claude` | Version, author, and project information |
 
 ## Settings
+
+The gear in the Accounts panel's title bar (or `Claude: Show Account Manager settings`) opens a
+settings page with every setting grouped by topic. Each change is saved to your user settings right
+away. **Reset to default** undoes a change, and a note shows when the current workspace overrides a
+setting. The same settings are also in VS Code's Settings under **Account Manager for Claude**.
 
 All settings start with `accountManagerForClaude.`.
 
@@ -168,6 +194,9 @@ All settings start with `accountManagerForClaude.`.
 | `requestDelaySeconds` | `2` | Pause between requests to Anthropic; accounts are checked one at a time, never in parallel |
 | `notifyOnLimitReset` | `true` | Notify when a used-up limit is available again |
 | `autoReloadAfterSwitch` | `false` | Reload the window automatically after switching |
+| `autoSwitch.enabled` | `true` | When the active account's 5h limit runs low, count down and switch to the best proposed account |
+| `autoSwitch.thresholdPercent` | `95` | 5h usage (%) of the active account that starts the countdown (100 = once it is used up) |
+| `autoSwitch.countdownSeconds` | `30` | Seconds the countdown runs before switching (5 to 600) |
 | `warnThresholdPercent` | `80` | Usage bars and the status bar turn red from this percent, and orange from 75% of it |
 | `usageHistory.enabled` | `false` | Collect usage history for analytics and the calendar |
 | `usageHistory.intervalSeconds` | `60` | Seconds between usage readings (minimum 60) |
@@ -267,7 +296,7 @@ Requires [Node.js](https://nodejs.org/) 18+ and VS Code 1.85+. Run `npm install`
 | `npm run build:vsix` | Build the installable `.vsix` |
 | `npm run install:vsix` | Install the built `.vsix` into VS Code |
 | `npm run deploy` | Build and install in one step |
-| `npm run publish` / `release` | Check, then publish to the Marketplace (`release` also bumps the patch version) |
+| `npm run prepublish:check` | Type-check and run the tests, as the publish workflow does |
 
 - **Run and debug:** open the folder and press **F5** to start an Extension Development Host. Run
   **Developer: Reload Window** there after changes, and **Developer: Open Webview Developer Tools**
@@ -280,14 +309,31 @@ Requires [Node.js](https://nodejs.org/) 18+ and VS Code 1.85+. Run `npm install`
 
 ### Publishing
 
+Releases are published by GitHub Actions ([`.github/workflows/publish.yml`](.github/workflows/publish.yml))
+with Marketplace **Trusted Publishing** (OIDC), so no Personal Access Token is stored anywhere.
+Azure DevOps is retiring the global PATs that `vsce login` relied on.
+
+One-time setup:
+
 1. Create a publisher at <https://marketplace.visualstudio.com/manage>. Its ID must match
    `publisher` in `package.json`.
-2. In Azure DevOps (<https://dev.azure.com>), create a Personal Access Token with
-   **Organization: All accessible organizations** and the scope **Marketplace → Manage**.
-3. Run `npx vsce login <publisher-id>`, or set the token in the `VSCE_PAT` environment variable.
-   Never commit it.
-4. Update `CHANGELOG.md`, then run `npm run publish` or `npm run release`. Both stop if the type
-   check or tests fail.
+2. Open the publisher, select **Trusted Publishing**, and create a policy with **Repository
+   owner** `tursoft`, **Repository** `account-manager-for-claude`, **Workflow** `publish.yml`, and
+   **Environment** `marketplace`.
+3. In the GitHub repository, the `marketplace` environment (Settings → Environments) requires the
+   owner's approval and accepts only `v*` tags, and a tag ruleset lets only admins create, move, or
+   delete `v*` tags. Workflows may use only GitHub-owned actions pinned to a commit SHA.
+
+Each release:
+
+1. Bump the version (`npm version patch --no-git-tag-version`), update `CHANGELOG.md`, and commit.
+2. Push the commit, then a tag with the same version: `git tag v1.2.3 && git push origin v1.2.3`.
+3. Approve the run: open it on the Actions tab and choose **Review deployments → marketplace →
+   Approve and deploy** (or `gh run view <id> --web`). Nothing is published before that.
+4. The workflow checks that the tag matches `package.json`, type-checks, runs the tests, builds
+   the `.vsix` (kept as a run artifact), and publishes exactly that file. Follow it with
+   `gh run watch`. To retry a release, use **Run workflow** on the Actions tab and pick the
+   release tag; runs on a branch are refused by the environment.
 
 To publish to [Open VSX](https://open-vsx.org/) as well, run `npx ovsx publish -p <token>`.
 

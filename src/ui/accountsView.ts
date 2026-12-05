@@ -1,9 +1,11 @@
 import * as vscode from "vscode";
 import { AccountStore } from "../accountStore";
+import { AutoProposal } from "../autoSwitch";
 import { CurrentAccountState } from "../credentialSync";
 import { hasUsableOAuthCreds } from "../credentialValidation";
 import { identityLabel } from "../identity";
 import { ListingSettings, normalizeListing } from "../listing";
+import { normalizeTags } from "../tags";
 import { requiresProfileReauthorization } from "../oauth";
 import { copyToClipboard } from "./clipboard";
 
@@ -44,6 +46,10 @@ interface ViewAccount {
   fetchedAt?: number;
   retryAfter?: number;
   needsReauthorization: boolean;
+  /** Left out of proposals and automatic switches by the user. */
+  excludedFromProposals: boolean;
+  /** User-defined tags, shown as badges. */
+  tags: string[];
   /** Which service the account belongs to; only Claude for now. */
   provider: "claude";
 }
@@ -56,6 +62,12 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
   private currentWindows?: ViewWindow[];
   private busy = { ids: [] as string[], all: false, session: false };
   private aboutPending = false;
+  /** The proposal the extension opened on its own, while it is open. */
+  private autoProposal?: AutoProposal;
+  /** What the user did with that proposal in the panel. */
+  onAutoProposal?: (action: "switchNow" | "stopCountdown" | "close") => void;
+  /** The user included an account in proposals or left it out (after it was saved). */
+  onProposalExclusion?: (id: string, excluded: boolean) => void;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -122,9 +134,23 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage({ type: "busy", ...this.busy });
   }
 
-  /** Shows a proposal for `kind` in the panel (e.g. after the active account's limit ran out). */
-  showProposal(kind: "session" | `weekly_${string}`, automatic: boolean): void {
-    void this.view?.webview.postMessage({ type: "propose", kind, automatic });
+  /**
+   * Shows the proposal the extension opened on its own (e.g. when the active account's limit
+   * runs low), with its countdown; undefined closes it. It is part of the panel's state, so a
+   * panel that was hidden shows it once it opens.
+   */
+  setAutoProposal(proposal: AutoProposal | undefined): void {
+    this.autoProposal = proposal;
+    this.refresh();
+  }
+
+  /** Brings the panel into view; once it has been shown, without taking the keyboard focus. */
+  reveal(): void {
+    if (this.view) {
+      this.view.show(true);
+    } else {
+      void vscode.commands.executeCommand(`${AccountsViewProvider.viewType}.focus`);
+    }
   }
 
   /** Usage limits of the unsaved current login, shown like an account's limits. */
@@ -154,8 +180,13 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
     webviewView.webview.html = this.getHtml(webviewView.webview);
 
     webviewView.webview.onDidReceiveMessage(
-      (msg: { type: string; id?: string; ids?: string[]; url?: string; settings?: unknown; text?: unknown; kind?: unknown }) => {
+      (msg: { type: string; id?: string; ids?: string[]; url?: string; settings?: unknown; text?: unknown; kind?: unknown; action?: unknown; excluded?: unknown }) => {
       switch (msg.type) {
+        case "autoProposal":
+          if (msg.action === "switchNow" || msg.action === "stopCountdown" || msg.action === "close") {
+            this.onAutoProposal?.(msg.action);
+          }
+          break;
         case "copyName": {
           // Double-click on a name: a saved account (by id), or the unsaved current login (no id).
           const name = msg.id ? this.store.get(msg.id)?.label : this.currentSession?.label;
@@ -197,6 +228,16 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
             void this.memento.update(AccountsViewProvider.VIEW_SETTINGS_KEY, msg.settings);
           }
           break;
+        case "excludeFromProposals": {
+          const { id, excluded } = msg;
+          if (id && typeof excluded === "boolean" && this.store.get(id)) {
+            void this.store.setExcludedFromProposals(id, excluded).then(() => {
+              this.refresh();
+              this.onProposalExclusion?.(id, excluded);
+            });
+          }
+          break;
+        }
         case "reorder":
           if (Array.isArray(msg.ids)) {
             void this.store
@@ -248,6 +289,9 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
         case "rename":
           if (msg.id) void vscode.commands.executeCommand("accountManagerForClaude.renameAccount", msg.id);
           break;
+        case "editTags":
+          if (msg.id) void vscode.commands.executeCommand("accountManagerForClaude.editTags", msg.id);
+          break;
         case "undo":
           void vscode.commands.executeCommand("accountManagerForClaude.undoSwitch");
           break;
@@ -287,6 +331,8 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
           fetchedAt: p.lastUsage?.fetchedAt,
           retryAfter: p.lastUsage?.retryAfter,
           needsReauthorization,
+          excludedFromProposals: Boolean(p.excludedFromProposals),
+          tags: normalizeTags(p.tags),
           provider: "claude",
         };
       })
@@ -306,6 +352,7 @@ export class AccountsViewProvider implements vscode.WebviewViewProvider {
           .getConfiguration("accountManagerForClaude")
           .get<boolean>("usageHistory.enabled", false),
         viewSettingsRev: this.viewSettingsRev,
+        autoProposal: this.autoProposal,
       });
     });
   }
